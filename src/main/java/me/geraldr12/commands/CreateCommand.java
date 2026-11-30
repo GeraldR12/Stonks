@@ -260,6 +260,7 @@ public class CreateCommand implements MainCommand.SubCommand {
                                         + "CRITICAL: company creation requires reconciliation.");
                                 return true;
                             }
+                            me.geraldr12.discord.DiscordNotifications.created(plugin, record, reserved);
                             // The creation tax goes to the treasury; the valuation part becomes the company's funds,
                             // which back every share the owner now holds.
                             double valuationPart = companySharePrice * companySharesAmount;

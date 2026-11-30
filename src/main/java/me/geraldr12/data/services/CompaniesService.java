@@ -41,6 +41,22 @@ public class CompaniesService implements Service {
                 .collect(Collectors.toUnmodifiableList());
     }
 
+    /** Detached persisted records for an asynchronous, read-only monitoring scan. */
+    public List<CompanyDao> monitoringCompanies(int maximum) {
+        List<Long> ids = companiesRepository.monitoringIds(maximum);
+        if (maximum < 1 || ids == null || ids.size() > maximum) {
+            throw new IllegalStateException("Company monitoring inventory unavailable or exceeds its limit");
+        }
+        return ids.stream().map(id -> {
+            var entity = companiesRepository.getById(id).orElseThrow(() ->
+                    new IllegalStateException("Unreadable company in monitoring inventory"));
+            if (entity.getId() != id) {
+                throw new IllegalStateException("Company monitoring identity does not match its inventory");
+            }
+            return (CompanyDao) new CompanyDao().fromEntity(entity);
+        }).toList();
+    }
+
     public boolean companyNameExists(String name) {
         if (name == null) return false;
         String normalizedName = name.trim().toLowerCase(Locale.ROOT);

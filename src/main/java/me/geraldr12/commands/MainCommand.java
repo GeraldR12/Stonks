@@ -16,10 +16,12 @@ public class MainCommand implements CommandExecutor, TabCompleter {
     private final Stonks plugin;
     private final Map<String, SubCommand> subCommands = new HashMap<>();
     private final DiagnosticsCommand diagnostics;
+    private final EconomyCommand economy;
 
     public MainCommand(Stonks plugin) {
         this.plugin = plugin;
         this.diagnostics = new DiagnosticsCommand(plugin);
+        this.economy = new EconomyCommand(plugin);
         subCommands.put("buy", new BuyCommand(plugin));
         subCommands.put("sell", new SellCommand(plugin));
         subCommands.put("portfolio", new PortfolioCommand(plugin));
@@ -35,6 +37,9 @@ public class MainCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length > 0 && args[0].equalsIgnoreCase("econ")) {
+            return economy.execute(sender, Arrays.copyOfRange(args, 1, args.length));
+        }
         if (!sender.hasPermission("stonks.use")
                 && !(args.length > 0 && args[0].equalsIgnoreCase("reconcile"))) {
             sender.sendMessage("You do not have permission to use Stonks commands.");
@@ -77,10 +82,18 @@ public class MainCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (args.length == 0) {
+            return Collections.emptyList();
+        }
         if (args.length == 1) {
-            return subCommands.keySet().stream()
+            List<String> suggestions = subCommands.keySet().stream()
                     .filter(k -> k.startsWith(args[0].toLowerCase()))
                     .collect(Collectors.toList());
+            if (sender.hasPermission("stonks.admin.econ")
+                    && "econ".startsWith(args[0].toLowerCase(Locale.ROOT))) {
+                suggestions.add("econ");
+            }
+            return suggestions;
         }
 
         SubCommand sub = subCommands.get(args[0].toLowerCase());

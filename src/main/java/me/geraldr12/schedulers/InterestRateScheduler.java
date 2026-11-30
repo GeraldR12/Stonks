@@ -140,6 +140,7 @@ public class InterestRateScheduler extends BukkitRunnable {
                 bankrupt = snapshot.isBankrupt();
             }
 
+            if (bankrupt) me.geraldr12.discord.DiscordNotifications.bankrupt(plugin, completedCompany);
             PriceHistoryLog.record(plugin.getPriceHistoryLog(), completedCompany.getId(), completedCompany.getName(),
                     completedCompany.getRisk(), bankrupt ? PriceHistoryLog.Source.CRASH : PriceHistoryLog.Source.UPDATE,
                     0, oldSharePrice, newSharePrice,

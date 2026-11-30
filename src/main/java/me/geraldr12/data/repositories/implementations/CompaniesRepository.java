@@ -13,6 +13,13 @@ import lombok.Setter;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -63,6 +70,56 @@ public class CompaniesRepository implements Repository<Long, CompanyEntity> {
                 .filter(stringId -> stringId.matches("\\d+"))
                 .map(Long::parseLong)
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * Read-only inventory for monitoring; never loads YAML or treats unavailable storage as empty.
+     * The maximum bounds all examined entries (including allocator and temporary files),
+     * and therefore also bounds returned IDs. Invalid storage fails with IllegalStateException.
+     */
+    public List<Long> monitoringIds(int maximum) {
+        if (maximum <= 0) throw new IllegalArgumentException("maximum must be positive");
+        Path directory = pluginDataFolder.toPath().resolve(DataFilePath.COMPANIES.getDataPath());
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(directory,
+                    BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attributes.isDirectory() || attributes.isSymbolicLink() || !Files.isReadable(directory)) {
+                throw new IllegalStateException("Company inventory directory is not readable and genuine");
+            }
+            List<Long> ids = new ArrayList<>();
+            java.util.Set<Long> identities = new java.util.HashSet<>();
+            int examined = 0;
+            try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+                for (Path entry : entries) {
+                    if (examined == maximum) {
+                        throw new IllegalStateException("Company inventory entry limit exceeded");
+                    }
+                    examined++;
+                    BasicFileAttributes file = Files.readAttributes(entry,
+                            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (!file.isRegularFile() || file.isSymbolicLink() || !Files.isReadable(entry)) {
+                        throw new IllegalStateException("Company inventory entry is not a readable regular file");
+                    }
+                    String name = entry.getFileName().toString();
+                    if (name.equals("data.yml") || name.endsWith(".tmp")) continue;
+                    if (!name.matches("[0-9]+\\.yml")) {
+                        throw new IllegalStateException("Malformed company inventory filename");
+                    }
+                    try {
+                        long id = Long.parseLong(name.substring(0, name.length() - 4));
+                        if (!identities.add(id)) {
+                            throw new IllegalStateException("Duplicate company monitoring identity");
+                        }
+                        ids.add(id);
+                    } catch (NumberFormatException e) {
+                        throw new IllegalStateException("Company inventory ID exceeds long range", e);
+                    }
+                }
+            }
+            return List.copyOf(ids);
+        } catch (IOException | DirectoryIteratorException | SecurityException e) {
+            throw new IllegalStateException("Cannot enumerate company inventory", e);
+        }
     }
 
     public Long allocateNextId() {

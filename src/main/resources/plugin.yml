@@ -1,6 +1,6 @@
 name: Stonks
 main: me.geraldr12.Stonks
-version: 2.12.0-rc.3
+version: 2.13.0-rc.3
 api-version: 1.16
 depend:
   - Vault
@@ -14,6 +14,7 @@ commands:
   invest:
     description: Main investment command.
     usage: /<command>
+    aliases: [stonks]
   company:
     description: Manage your personal company.
     usage: /<command>
@@ -21,6 +22,9 @@ permissions:
   stonks.use:
     description: Use Stonks commands.
     default: true
+  stonks.admin.econ:
+    description: View cached, read-only Stonks economy reports.
+    default: op
   stonks.admin.reconcile:
     description: Acknowledge or resolve Stonks transaction records.
     default: op

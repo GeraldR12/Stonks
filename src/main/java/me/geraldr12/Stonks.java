@@ -27,6 +27,8 @@ import me.geraldr12.enums.ConfigurationFiles;
 import me.geraldr12.enums.DataFilePath;
 import me.geraldr12.listeners.PlayerJoinListener;
 import me.geraldr12.listeners.SignsListener;
+import me.geraldr12.monitoring.EconomyMonitor;
+import me.geraldr12.monitoring.CommerceMonitor;
 import me.geraldr12.persistence.JournalIntegrityAssessment;
 import me.geraldr12.persistence.JournalIntegrityResult;
 import me.geraldr12.persistence.MarketTransactionJournal;
@@ -66,6 +68,10 @@ public class Stonks extends JavaPlugin {
     @Getter private PriceHistoryLog priceHistoryLog;
     private ShopLinksListener shopLinksListener;
     private ShadowObservation shadowObservation;
+    @Getter private EconomyMonitor economyMonitor;
+    @Getter private CommerceMonitor commerceMonitor;
+    @Getter private me.geraldr12.discord.DiscordNotifications discordNotifications;
+    private boolean receiptedShopMonitoring;
     private TneReceiptSource tneReceiptSource;
 
     @Inject @Getter private PlayerJoinListener playerJoinListener;
@@ -127,6 +133,7 @@ public class Stonks extends JavaPlugin {
     @Override
     public void onDisable() {
         rollbackActivation();
+        if (commerceMonitor != null) commerceMonitor.shutdown();
         if (autoUpdateService != null) {
             autoUpdateService.shutdown();
         }
@@ -152,6 +159,9 @@ public class Stonks extends JavaPlugin {
                 () -> getConfig().getBoolean("Stonks.History.Enabled", true));
         shopLinksService = new ShopLinksService(getDataFolder().toPath().resolve("shops").resolve("links.yml"));
         commerceActivityCollector.observeLinkedShops(shopLinksService);
+        commerceActivityCollector.observeLinkedSales((link, owner, income) -> {
+            if (commerceMonitor != null) commerceMonitor.observeLinkedSale(owner, income);
+        });
         // Part of every linked selling shop's income becomes the company's funds, charged to the shop owner.
         commerceActivityCollector.onLinkedSale((link, owner, income) -> getServer().getScheduler().runTask(this,
                 () -> new me.geraldr12.data.services.CompanyFundsActions(this)
@@ -342,9 +352,13 @@ public class Stonks extends JavaPlugin {
             ServerShopBridge bridge = new ServerShopBridge(treasuryService, getLogger()::warning,
                     player -> economy.getBalance(player), task -> getServer().getScheduler().runTask(this, task));
             TneReceiptSource receipts = new TneReceiptSource(getLogger()::warning, getServer()::isPrimaryThread);
+            bridge.observeTrades(trade -> {
+                if (commerceMonitor != null) commerceMonitor.observeTrade(trade);
+            });
             bridge.useReceipts(receipts.register(this, bridge::onReceipt));
             if (bridge.register(this)) {
                 tneReceiptSource = receipts;
+                receiptedShopMonitoring = receipts.active();
                 getLogger().info("Server shop (/shop) now pays and charges through the treasury account"
                         + (receipts.active() ? ", settled by TNE receipts." : "."));
             } else {
@@ -366,9 +380,26 @@ public class Stonks extends JavaPlugin {
             shadowObservation = ShadowObservation.create(this, townFundamentalsSnapshotService);
         }
         shadowObservation.register(getConfig());
+        if (economyMonitor == null) {
+            economyMonitor = new EconomyMonitor(this);
+        }
+        economyMonitor.register();
+        if (commerceMonitor == null) commerceMonitor = new CommerceMonitor(this);
+        commerceMonitor.sources(receiptedShopMonitoring,
+                commerceActivityCollector != null && commerceActivityCollector.isRegistered());
+        commerceMonitor.register();
+        discordNotifications = me.geraldr12.discord.DiscordNotifications.create(this);
     }
 
     public void stopSchedulers() {
+        if (discordNotifications != null) {
+            discordNotifications.close();
+            discordNotifications = null;
+        }
+        if (commerceMonitor != null) commerceMonitor.close();
+        if (economyMonitor != null) {
+            economyMonitor.close();
+        }
         if (shadowObservation != null) {
             shadowObservation.close();
         }

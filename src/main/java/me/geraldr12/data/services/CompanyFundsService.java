@@ -151,6 +151,22 @@ public class CompanyFundsService {
         return storageUnavailable || pending.values().stream().anyMatch(p -> p.companyId() == companyId);
     }
 
+    public record MonitoringSnapshot(boolean enabled, boolean storageUnavailable, boolean needsReview,
+                                     Map<Long, Double> balances, java.util.Set<Long> pendingCompanies,
+                                     double paidIn, double paidOut, double totalHeld) {
+        public MonitoringSnapshot {
+            balances = Map.copyOf(balances);
+            pendingCompanies = java.util.Set.copyOf(pendingCompanies);
+        }
+    }
+
+    public synchronized MonitoringSnapshot monitoringSnapshot() {
+        java.util.Set<Long> pendingCompanies = new java.util.HashSet<>();
+        for (Pending operation : pending.values()) pendingCompanies.add(operation.companyId());
+        return new MonitoringSnapshot(enabled(), storageUnavailable, needsReview(), balances, pendingCompanies,
+                paidIn, paidOut, totalHeld());
+    }
+
     public synchronized boolean needsReview() {
         return storageUnavailable || !pending.isEmpty();
     }

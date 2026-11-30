@@ -55,11 +55,24 @@ public class ServerShopBridge implements Listener {
     /** Trades that reached MONITOR uncancelled and wait for the player's TNE receipt. Main thread only. */
     private final Map<UUID, Wait> armed = new HashMap<>();
     private boolean receipts;
+    private Consumer<ObservedTrade> tradeObserver = ignored -> {};
+
+    public record ObservedTrade(UUID player, String direction, double gold, String material, long quantity) {
+        public ObservedTrade(UUID player, String direction, double gold, String material) {
+            this(player, direction, gold, material, -1L);
+        }
+    }
+
+    public void observeTrades(Consumer<ObservedTrade> observer) {
+        tradeObserver = observer == null ? ignored -> {} : observer;
+    }
 
     /** One backed trade on its way through ExcellentShop. */
     private static final class Wait {
         final TreasuryService.ShopSettlement settlement;
         final UUID player;
+        final String material;
+        final long quantity;
         final BigDecimal expected;
         boolean armed;
         final List<UUID> receipts = new ArrayList<>();
@@ -67,9 +80,11 @@ public class ServerShopBridge implements Listener {
         boolean failed;
         String divergence;
 
-        Wait(TreasuryService.ShopSettlement settlement, UUID player) {
+        Wait(TreasuryService.ShopSettlement settlement, UUID player, String material, long quantity) {
             this.settlement = settlement;
             this.player = player;
+            this.material = material;
+            this.quantity = quantity;
             BigDecimal amount = BigDecimal.valueOf(settlement.amount());
             this.expected = "BUY".equals(settlement.direction()) ? amount.negate() : amount;
         }
@@ -176,7 +191,8 @@ public class ServerShopBridge implements Listener {
                         ? OUT_OF_GOLD : TEMPORARILY_UNAVAILABLE);
                 return;
             }
-            Wait wait = new Wait(settlement, player.getUniqueId());
+            String material = observedMaterial(items);
+            Wait wait = new Wait(settlement, player.getUniqueId(), material, observedQuantity(items, material));
             openTrades.put(event, wait);
             nextTick.accept(() -> settle(cancellable, player, wait));
         } catch (ReflectiveOperationException | RuntimeException e) {
@@ -226,7 +242,10 @@ public class ServerShopBridge implements Listener {
             } else if (wait.divergence != null) {
                 reason = wait.divergence;
             } else if (!wait.receipts.isEmpty() && wait.moved.compareTo(wait.expected) == 0) {
-                if (treasury.finishShopReceipted(settlement, wait.receipts)) return;
+                if (treasury.finishShopReceipted(settlement, wait.receipts)) {
+                    if (wait.armed && !wait.failed && !event.isCancelled()) publishTrade(wait);
+                    return;
+                }
                 reason = "TNE receipts " + wait.receipts + " could not be recorded (repeated, or storage failed)";
             } else if (!wait.receipts.isEmpty() || wait.failed) {
                 reason = (wait.failed ? "TNE reported a transaction as failed; " : "")
@@ -243,6 +262,63 @@ public class ServerShopBridge implements Listener {
         }
         warn.accept("Server shop settlement needs review for " + settlement.player() + " (" + reason
                 + "). Inspect treasury/ledger.yml before resuming backed trades.");
+    }
+
+    private void publishTrade(Wait wait) {
+        try {
+            tradeObserver.accept(new ObservedTrade(wait.player, wait.settlement.direction(),
+                    wait.moved.abs().doubleValue(), wait.material, wait.quantity));
+        } catch (Throwable ignored) {
+            // Observation must not change a settled trade, even if logging is unavailable.
+        }
+    }
+
+    private static String observedMaterial(List<?> items) {
+        try {
+            String material = null;
+            if (items == null || items.isEmpty()) return "UNKNOWN";
+            for (Object item : items) {
+                Object content = call(call(item, "product"), "getContent");
+                if (content == null) return "UNKNOWN";
+                Class<?> itemContent = Class.forName(
+                        "su.nightexpress.excellentshop.product.content.ItemContent", false,
+                        content.getClass().getClassLoader());
+                if (!itemContent.isInstance(content)) return "UNKNOWN";
+                Object physical = call(content, "getItem");
+                if (!(physical instanceof org.bukkit.inventory.ItemStack stack)
+                        || stack.getType() == null || stack.getType().isAir()) return "UNKNOWN";
+                String current = stack.getType().name();
+                if (material != null && !material.equals(current)) return "UNKNOWN";
+                material = current;
+            }
+            return material == null ? "UNKNOWN" : material;
+        } catch (Throwable ignored) {
+            return "UNKNOWN";
+        }
+    }
+
+    private static long observedQuantity(List<?> items, String material) {
+        if ("UNKNOWN".equals(material)) return -1L;
+        try {
+            long total = 0;
+            for (Object item : items) {
+                // ExcellentShop 5.1.7 javap: ECompletedTransaction.countTotalAmount uses
+                // UnitUtils.unitsToAmount(product, units), which multiplies getUnitSize() by units().
+                // ItemContent.delivery/take use the same conversion, not units as physical quantity.
+                Object size = call(call(item, "product"), "getUnitSize");
+                Object units = call(item, "units");
+                if (!(size instanceof Integer unitSize) || !(units instanceof Integer count)
+                        || unitSize <= 0 || count <= 0) return -1L;
+                long amount = Math.multiplyExact((long) unitSize, (long) count);
+                // The upstream conversion returns int: do not report an overflowed API quantity.
+                if (amount > Integer.MAX_VALUE) return -1L;
+                total = Math.addExact(total, amount);
+            }
+            return total > 0 ? total : -1L;
+        } catch (Throwable ignored) {
+            // No reliable quantity source in this API shape: unknown, never an inferred units count.
+            return -1L;
+        }
     }
 
     static boolean isAdminShop(List<?> items) throws ReflectiveOperationException {
