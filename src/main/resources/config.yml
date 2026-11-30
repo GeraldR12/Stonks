@@ -5,6 +5,41 @@ Stonks:
     Observation:
       Enabled: false
       IntervalMinutes: 10
+  EconomyMonitor:
+    RefreshMinutes: 10           # Cached report refresh interval, from 1 to 1440 minutes.
+    MinimumObservationMinutes: 60 # Required observation window, from 1 to 10080 minutes.
+    JournalMaxRecords: 10000      # Maximum journal records inspected per refresh, from 1 to 100000.
+    DailyReportEnabled: true
+    Alerts:                      # Logger-only alerts; never modify balances or financial settings.
+      Enabled: false
+      TreasuryMinimum: 1000
+      RunwayDays: 7
+      CompanyCoverageMinimum: 0.25 # Coverage threshold, from 0 to 1.
+  CommerceMonitor:
+    RefreshSeconds: 60           # Cached observation report, from 10 to 3600 seconds.
+    MaxEntries: 50000             # Bounded minute/player/product and heuristic memberships (100..200000).
+    RetentionHours: 48            # 1..48 hours, checkpoints capped at 32 MiB; baseline needs 48h.
+    TopN: 10                     # 1..50 sellers, denominator is observed /shop SELL only.
+    DailyReferenceGold: 150000    # Observed UTC-day reference; not actual SellLimit configuration or refusals.
+    CoincidenceMinimumPlayers: 3  # Same minute/value; indicio/para revisao, never identity evidence (2..100).
+    SpikeMultiplier: 2.0         # Requires 48h complete observed coverage (1.01..1000).
+    Alerts:
+      Enabled: false             # Server log only; never cancels, blocks, punishes or changes balances.
+      ConcentrationPercent: 50    # Largest observed seller share (0.01..100).
+      CooldownMinutes: 30         # At most ten log lines per interval (1..1440).
+  Discord:
+    Enabled: false               # Best-effort native webhooks; never changes market balances.
+    PublicWebhookUrl: ""          # Market updates and confirmed company lifecycle events. Keep secret.
+    PrivateWebhookUrl: ""         # Staff-only monitor summary. Never use a public channel here.
+    QueueCapacity: 64            # 1..1024, includes active/retrying message; overflow drops new messages.
+    TimeoutSeconds: 5            # 1..30; HTTP is asynchronous and never runs on the server thread.
+    MaxRetries: 3                # 0..5; timeout, 429 and server errors only.
+    RetryBaseSeconds: 2          # 1..60, exponential backoff.
+    RetryMaxSeconds: 60          # 1..600, bounded retry delay (including Retry-After).
+    # Market reports follow EconomyMonitor.RefreshMinutes. First successful snapshot each UTC day
+    # includes the daily market summary and a separate private staff summary (cached, possibly partial).
+    # Prices exclude companies with nonterminal journal records. Volume counts completed BUY/SELL only.
+    # Delivery/deduplication are bounded and in memory, not guaranteed across restarts.
   Updates:
     Reminder: true
   StockCrash:

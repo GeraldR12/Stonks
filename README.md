@@ -56,6 +56,18 @@ The console should say `Fresh installation; no data migration needed.` on the fi
 
 Staff commands (`/invest reload`, `/invest diagnostics`, `/invest reconcile`) and every permission are in the [admin guide](docs/ADMIN_GUIDE.md).
 
+### Read-only economic monitoring
+
+`/stonks econ [page]` (also `/invest econ [page]`) displays a cached economic report in game or in the console. It requires `stonks.admin.econ` (operator by default). The report includes the configured treasury account balance, cumulative treasury inflows/outflows and owed fees, sampled daily net flow and exhaustion projection, completed share-trade counts/volume for the trailing 24 hours, and paginated company cash/liquidity.
+
+The existing treasury ledger stores cumulative totals, **not dated transactions**. Monitoring keeps observations only in memory for up to eight days; restarting clears them. Flow becomes available after `Stonks.EconomyMonitor.MinimumObservationMinutes` (60 by default). Exhaustion is current balance divided by the observed net daily outflow; non-declining flow has no projected depletion. It is a Stonks-ledger estimate, not a forecast of external Towny/shop/Vault movements that bypass this ledger. UTC daily figures cover only the observed portion of the day, not necessarily midnight to midnight. No second accounting ledger is created.
+
+Company exposure is outstanding shares multiplied by the current price, before fees. Cash below that exposure or a pending payout is marked insufficient; unlimited-share/invalid data is unknown. This is a conservative redemption stress check, not a promised payout or dividend forecast. Trade volume is shown separately and is never treated as treasury revenue.
+
+Under `Stonks.EconomyMonitor`, `RefreshMinutes` defaults to 10. The server thread captures the Vault balance and immutable service snapshots; persisted company and journal reads run asynchronously. Commands never scan disk or refresh the cache. These are observations across a scan, not a transactional snapshot of the whole economy. Failed/incomplete scans retain the last successful report with an explicit stale warning and cache age. `JournalMaxRecords` bounds journal file reads and examined company-directory entries (10,000 by default, including company allocator/temporary files); exceeding it makes the refresh unavailable rather than publishing partial totals. Missing or unreadable company inventory is unavailable, not an empty market. Datasource readers share the existing read/write lock with company and pending-journal saves/deletes; each loaded record is detached. Journal archive publication has a shared in-process revision fence: an overlapping scan is discarded, including overlap with completion, abort or recovery. Temporary/disappearing/conflicting entries can make a refresh unavailable rather than publish partial data. Coordination assumes the same normalized data path; external writers and distinct filesystem aliases are not covered.
+
+`DailyReportEnabled: true` logs a report on the first successful refresh of each UTC day (including startup). Reload cancels/re-registers monitoring without discarding valid in-memory history; late results from old registrations are ignored. `Alerts.Enabled` is **false by default**. If enabled, logger-only alerts use `TreasuryMinimum`, `RunwayDays`, and `CompanyCoverageMinimum`. Monitoring never deposits, withdraws, retries settlement, changes financial configuration, or repairs a ledger.
+
 ## Compatibility
 
 | | Required | Notes |
@@ -77,7 +89,7 @@ Staff commands (`/invest reload`, `/invest diagnostics`, `/invest reconcile`) an
 mvn package
 ```
 
-The jar lands in `target/`. `mvn test` runs the test suite (868 tests).
+The jar lands in `target/`. `mvn test` runs the test suite.
 
 ## Contributing
 

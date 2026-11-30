@@ -263,6 +263,23 @@ public class TreasuryService {
         return true;
     }
 
+    public record MonitoringSnapshot(String account, double balance, double credited, double paid,
+                                     double owed, boolean needsReview) { }
+
+    /** Read on the server thread: the economy provider may not support asynchronous calls. */
+    public synchronized MonitoringSnapshot monitoringSnapshot() {
+        String account = gateway.account();
+        double balance = Double.NaN;
+        if (account != null && !account.isBlank()) {
+            try {
+                balance = gateway.balance(account);
+            } catch (RuntimeException ignored) {
+                // An unavailable balance must not be reported as zero.
+            }
+        }
+        return new MonitoringSnapshot(account, balance, credited, paid, owed, needsReview());
+    }
+
     public synchronized String account() {
         return gateway.account();
     }

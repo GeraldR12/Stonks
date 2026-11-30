@@ -42,6 +42,11 @@ public final class CommerceActivityCollector implements Listener {
     }
 
     private LinkedSaleSink linkedSaleSink;
+    private LinkedSaleSink linkedSaleObserver = (link, owner, income) -> {};
+
+    public void observeLinkedSales(LinkedSaleSink observer) {
+        linkedSaleObserver = observer == null ? (link, owner, income) -> {} : observer;
+    }
 
     public void onLinkedSale(LinkedSaleSink sink) {
         linkedSaleSink = sink;
@@ -148,7 +153,7 @@ public final class CommerceActivityCollector implements Listener {
         registered = false;
     }
 
-    synchronized boolean isRegistered() {
+    public synchronized boolean isRegistered() {
         return registered;
     }
 
@@ -188,7 +193,7 @@ public final class CommerceActivityCollector implements Listener {
                 if (linkedTrades.size() >= MAX_OBSERVATIONS) linkedTrades.removeFirst();
                 linkedTrades.addLast(new LinkedTrade(found, now));
             });
-            if (link.isPresent() && linkedSaleSink != null) reportLinkedSale(event, shop, link.get());
+            if (link.isPresent()) reportLinkedSale(event, shop, link.get());
         } catch (ReflectiveOperationException | RuntimeException ignored) {
         }
     }
@@ -202,7 +207,12 @@ public final class CommerceActivityCollector implements Listener {
         double tax = ((Number) event.getClass().getMethod("getTax").invoke(event)).doubleValue();
         double income = balance - Math.max(0, tax);
         if (!Double.isFinite(income) || income <= 0) return;
-        linkedSaleSink.onLinkedSale(link, info.get().owner(), income);
+        try {
+            linkedSaleObserver.onLinkedSale(link, info.get().owner(), income);
+        } catch (Throwable ignored) {
+            // Observation cannot prevent the financial sink.
+        }
+        if (linkedSaleSink != null) linkedSaleSink.onLinkedSale(link, info.get().owner(), income);
     }
 
     static CommerceObservation normalize(Number amount, Number balance, Instant observedAt) {

@@ -26,6 +26,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
 
@@ -69,11 +70,16 @@ public class MarketTransactionJournal {
 
     private static final ObjectMapper ARCHIVE_MAPPER = createArchiveMapper();
 
-    private static final ConcurrentHashMap<Path, Object> JOURNAL_LOCKS = new ConcurrentHashMap<>();
+    private static final class JournalLock {
+        // Odd during direct archive publication and pending removal; even when quiescent.
+        private final AtomicLong archivePublicationRevision = new AtomicLong();
+    }
+
+    private static final ConcurrentHashMap<Path, JournalLock> JOURNAL_LOCKS = new ConcurrentHashMap<>();
 
     private final YmlDataSourceImpl<MarketTransactionRecord> dataSource;
     private final File pluginDataFolder;
-    private final Object journalLock;
+    private final JournalLock journalLock;
     private final IntPredicate saveFailurePolicy;
     private final IntPredicate deleteFailurePolicy;
     private final AtomicInteger saveAttempts = new AtomicInteger();
@@ -99,7 +105,7 @@ public class MarketTransactionJournal {
         this.pluginDataFolder = pluginDataFolder;
         this.dataSource = new YmlDataSourceImpl<>(pluginDataFolder);
         this.journalLock = JOURNAL_LOCKS.computeIfAbsent(
-                pluginDataFolder.toPath().toAbsolutePath().normalize(), ignored -> new Object());
+                pluginDataFolder.toPath().toAbsolutePath().normalize(), ignored -> new JournalLock());
         this.saveFailurePolicy = saveFailurePolicy == null ? ignored -> true : saveFailurePolicy;
         this.deleteFailurePolicy = deleteFailurePolicy == null ? ignored -> true : deleteFailurePolicy;
     }
@@ -235,6 +241,138 @@ public class MarketTransactionJournal {
             File pendingDirectory = new File(pluginDataFolder, DIRECTORY);
             File archiveDirectory = new File(pluginDataFolder, ARCHIVE_DIRECTORY);
             return inspectDirectoryState(pendingDirectory, archiveDirectory);
+        }
+    }
+
+    public record MonitoringSummary(long completedBuys, long completedSells, long shares,
+                                    double buyVolume, double sellVolume) {}
+
+    /** Bounded pending-record inspection for public price eligibility; no additional trade accounting. */
+    public java.util.Set<Long> monitoringUnconfirmedCompanies(int maxRecords) {
+        if (maxRecords < 1) throw new IllegalArgumentException("Invalid monitoring record limit");
+        MonitoringScan scan = new MonitoringScan(0, 0, maxRecords);
+        Path pending = pluginDataFolder.toPath().toAbsolutePath().normalize().resolve(DIRECTORY);
+        if (Files.isSymbolicLink(pending) || !Files.isDirectory(pending, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("Transaction journal directory unavailable");
+        }
+        long revision = journalLock.archivePublicationRevision.get();
+        if ((revision & 1L) != 0) throw new IllegalStateException("Transaction publication in progress");
+        scan.directory(pending, true);
+        if (revision != journalLock.archivePublicationRevision.get()) {
+            throw new IllegalStateException("Transaction publication changed during inspection");
+        }
+        return java.util.Set.copyOf(scan.unconfirmedCompanies);
+    }
+
+    /**
+     * Read-only, bounded monitoring scan. The limit counts physical records, including
+     * duplicates and records outside the window. Concurrently unavailable records or
+     * overlapping archive publication fail the scan without taking the mutation lock;
+     * this is not a transactional snapshot of ongoing trades.
+     *
+     * @throws IllegalArgumentException for an inverted window or nonpositive limit
+     * @throws IllegalStateException if a complete, validated scan is unavailable
+     */
+    public MonitoringSummary monitoringSummary(long sinceInclusive, long untilExclusive, int maxRecords) {
+        if (sinceInclusive > untilExclusive || maxRecords <= 0) {
+            throw new IllegalArgumentException("Invalid monitoring window or record limit");
+        }
+        long publicationRevision = journalLock.archivePublicationRevision.get();
+        if ((publicationRevision & 1L) != 0) {
+            throw new IllegalStateException("Transaction archive publication in progress");
+        }
+        Path pending = pluginDataFolder.toPath().toAbsolutePath().normalize().resolve(DIRECTORY);
+        Path archive = pending.resolve("archive");
+        if (Files.isSymbolicLink(pending) || !Files.isDirectory(pending, LinkOption.NOFOLLOW_LINKS)
+                || Files.isSymbolicLink(archive)
+                || (Files.exists(archive, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isDirectory(archive, LinkOption.NOFOLLOW_LINKS))) {
+            throw new IllegalStateException("Transaction journal directories unavailable");
+        }
+        MonitoringScan scan = new MonitoringScan(sinceInclusive, untilExclusive, maxRecords);
+        scan.directory(pending, true);
+        if (Files.exists(archive, LinkOption.NOFOLLOW_LINKS)) scan.directory(archive, false);
+        if (publicationRevision != journalLock.archivePublicationRevision.get()) {
+            throw new IllegalStateException("Transaction archive publication changed during monitoring scan");
+        }
+        return new MonitoringSummary(scan.buys, scan.sells, scan.shares, scan.buyVolume, scan.sellVolume);
+    }
+
+    private final class MonitoringScan {
+        private final long since;
+        private final long until;
+        private final int limit;
+        // Only bounded pending identity fingerprints survive a per-file read; no record history is retained.
+        private final Map<String, byte[]> pendingFingerprints = new HashMap<>();
+        private int read;
+        private long buys;
+        private long sells;
+        private long shares;
+        private double buyVolume;
+        private double sellVolume;
+        private final java.util.Set<Long> unconfirmedCompanies = new java.util.HashSet<>();
+
+        private MonitoringScan(long since, long until, int limit) {
+            this.since = since;
+            this.until = until;
+            this.limit = limit;
+        }
+
+        private void directory(Path directory, boolean pending) {
+            try (var entries = Files.newDirectoryStream(directory)) {
+                for (Path file : entries) {
+                    String name = file.getFileName().toString();
+                    if (pending && name.equals("archive") && !Files.isSymbolicLink(file)
+                            && Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) continue;
+                    if (read >= limit) throw new IllegalStateException("Monitoring record limit exceeded");
+                    read++;
+                    if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                            || !name.endsWith(".yml") || name.length() <= 4
+                            || !isValidTransactionId(name.substring(0, name.length() - 4))) {
+                        throw new IllegalStateException("Unsupported monitoring journal entry");
+                    }
+                    String id = name.substring(0, name.length() - 4);
+                    MarketTransactionRecord record = dataSource.load(relativePath(file), MarketTransactionRecord.class);
+                    if (record == null) throw new IllegalStateException("Monitoring record unavailable: " + id);
+                    validateLoadedRecord(record, id);
+                    if (!pending && !record.getStatus().isTerminal()) {
+                        throw new IllegalStateException("Nonterminal monitoring archive: " + id);
+                    }
+                    byte[] fingerprint = MessageDigest.getInstance("SHA-256")
+                            .digest(ARCHIVE_MAPPER.writeValueAsBytes(record));
+                    if (pending) {
+                        if (pendingFingerprints.putIfAbsent(id, fingerprint) != null) {
+                            throw new IllegalStateException("Duplicate monitoring identity: " + id);
+                        }
+                    } else {
+                        byte[] previous = pendingFingerprints.get(id);
+                        if (previous != null) {
+                            if (!MessageDigest.isEqual(previous, fingerprint)) {
+                                throw new IllegalStateException("Conflicting monitoring transaction: " + id);
+                            }
+                            continue;
+                        }
+                    }
+                    if (!record.getStatus().isTerminal() && record.getCompanyId() != null) {
+                        unconfirmedCompanies.add(record.getCompanyId());
+                    }
+                    if (record.getStatus() != MarketTransactionStatus.COMPLETED
+                            || record.getTimestamp() < since || record.getTimestamp() >= until) continue;
+                    if ("BUY".equals(record.getOperation())) {
+                        buys = Math.addExact(buys, 1);
+                        buyVolume += record.getValue();
+                    } else if ("SELL".equals(record.getOperation())) {
+                        sells = Math.addExact(sells, 1);
+                        sellVolume += record.getValue();
+                    } else continue;
+                    shares = Math.addExact(shares, record.getQuantity());
+                    if (!Double.isFinite(buyVolume) || !Double.isFinite(sellVolume)) {
+                        throw new IllegalStateException("Monitoring volume overflow");
+                    }
+                }
+            } catch (IOException | NoSuchAlgorithmException exception) {
+                throw new IllegalStateException("Monitoring journal scan unavailable", exception);
+            }
         }
     }
 
@@ -1140,7 +1278,19 @@ public class MarketTransactionJournal {
         }
     }
 
+    // All callers hold journalLock, including complete/abort, which bypass archive().
     private boolean archiveUnlocked(MarketTransactionRecord record) {
+        // The direct CREATE_NEW write bypasses the datasource read/write lock. Publish
+        // a shared revision before any archive bytes become visible, through removal.
+        journalLock.archivePublicationRevision.incrementAndGet();
+        try {
+            return publishArchive(record);
+        } finally {
+            journalLock.archivePublicationRevision.incrementAndGet();
+        }
+    }
+
+    private boolean publishArchive(MarketTransactionRecord record) {
         if (record == null || !isValidRecord(record) || !validateReconciliationData(record)) return false;
         String pendingPath = getPath(record.getTransactionId());
         String archivePath = ARCHIVE_DIRECTORY + File.separator
