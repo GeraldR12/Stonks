@@ -81,7 +81,9 @@ public class CreateCommand implements MainCommand.SubCommand {
 
             synchronized (MarketTransactionLocks.companyAllocation()) {
                 if (companiesService.companyNameExists(companyName)) {
-                    player.sendMessage(messages.getPluginPrefix() + "A company with that name already exists.");
+                    String bankruptNotice = ReclaimCommand.bankruptNameNotice(plugin, companyName);
+                    player.sendMessage(messages.getPluginPrefix() + (bankruptNotice != null ? bankruptNotice
+                            : "A company with that name already exists."));
                     return true;
                 }
                 double companyCreationTax = companiesService.getCompanyCreationTax(companySharesAmount, companySharePrice, companyRisk);

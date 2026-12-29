@@ -66,6 +66,14 @@ All keys live under `Stonks:` in `plugins/Stonks/config.yml`. Run `/invest reloa
 | `StockCrash.Enabled` | `true` | Allows crashes. |
 | `StockCrash.Aggressiveness` | `0.7` | 0 to 1. Higher means more frequent crashes, and risk multiplies it. |
 | `StockCrash.RemoveBankrupt` | `false` | Legacy key. Bankrupt companies leave the active list and remain in the bankruptcy archive. |
+| `StockCrash.FundsToOwner` | `true` | On a crash, the company funds are paid to its owner. `false`, or a company without an owner: they go to the treasury. |
+| `CompanyFunds.Withdraw.Enabled` | `true` | Lets owners use `/invest company withdraw`. |
+| `CompanyFunds.Withdraw.ReserveRatio` | `1.0` | The company always keeps shares held by other players × current price × this. Below 1 lets owners dip into what backs other shareholders. |
+| `CompanyFunds.Withdraw.Tax` | `0.05` | Part of each withdrawal that goes to the treasury. 0 to below 1. |
+| `CompanyFunds.Withdraw.CooldownMinutes` | `60` | Minutes between withdrawals from one company. 0 disables. A restart clears it. |
+| `Bankruptcy.Reclaim.Enabled` | `true` | Lets anyone take over a bankrupt company with `/invest company reclaim`. |
+| `Bankruptcy.Reclaim.DebtRate` | `1.0` | Debt = last price before the crash × total shares × this. It goes to the treasury. |
+| `Bankruptcy.Reclaim.MinimumDebt` | `0` | The debt is never lower than this. |
 | `MarketImpactPerShare` | `0.00003` | How much each traded share moves the price. 1000 shares is about 3%. 0 to 0.01. |
 | `Taxes.Trading` | `0.01` | Fee per trade as a fraction of its value (1%). Below 0.5. |
 | `Taxes.TradingMinimum` | `1.0` | Smallest fee per trade. Stops tiny orders from dodging the fee. |
@@ -133,8 +141,8 @@ The auction house listing tax (`/ah`, 10% by default) does not go to the account
 Each company keeps its own gold in `plugins/Stonks/funds/ledger.yml`. Stonks never creates gold for a share trade:
 
 - **Gold in:** creation (price × shares; the creation tax still goes to the treasury), share purchases (the gross value; the fee goes to the treasury), owner deposits, and `ShopRevenueShare` of every sale a linked QuickShop selling shop makes (charged to the shop owner).
-- **Gold out:** share sales (the gross value; refused when the funds cannot cover it), dividends, and the owner's payout on removal.
-- **To the treasury:** bankruptcy and staff removal send all the funds to `Treasury.Account`. Without a treasury account that gold leaves the economy, as fees did before.
+- **Gold out:** share sales (the gross value; refused when the funds cannot cover it), dividends, owner withdrawals (only the surplus above what backs other shareholders; `Withdraw.Tax` goes to the treasury), the owner's payout on removal, and the owner's payout on bankruptcy (`StockCrash.FundsToOwner`).
+- **To the treasury:** staff removal, and bankruptcy when `FundsToOwner` is off or the company has no owner, send all the funds to `Treasury.Account`. Reclaim debts also go there. Without a treasury account that gold leaves the economy, as fees did before.
 
 Companies created before 2.12 start with no funds, so their shareholders can sell only once the funds hold enough. To back them, move gold from the treasury with `/invest admin funds grant <ID> <amount>`. That gold already exists, so nothing is created.
 
@@ -145,7 +153,7 @@ Companies created before 2.12 start with no funds, so their shareholders can sel
 | `/invest admin funds resolve <operation> paid` | the gold reached the player or the treasury; close the operation |
 | `/invest admin funds resolve <operation> returned` | the gold did not leave; give it back to the company |
 
-A pending payout pauses trading, deposits and dividends for that company. Before resolving it, check the player's balance, the treasury balance and the log line with the same operation id. Nothing is retried automatically.
+A pending payout pauses trading, deposits, withdrawals, dividends and reclaiming for that company. Before resolving it, check the player's balance, the treasury balance and the log line with the same operation id. Nothing is retried automatically.
 
 ## When a trade gets stuck
 

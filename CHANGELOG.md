@@ -2,6 +2,12 @@
 
 All notable changes to Stonks. Versions follow [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Owners can withdraw from their company's funds: `/invest company withdraw <ID> <amount>`, or without an amount to see how much is available. The company always keeps enough to pay back every share held by other players (shares × current price × `Stonks.CompanyFunds.Withdraw.ReserveRatio`). `Withdraw.Tax` (default 5%) goes to the treasury, and `Withdraw.CooldownMinutes` (default 60) spaces withdrawals out.
+- When a company goes bankrupt, its remaining funds are now paid to its owner instead of the treasury (`Stonks.StockCrash.FundsToOwner: true`). A company without an owner, or a payout the economy refuses, still goes to the treasury. An unconfirmed payout stays pending for `/invest admin funds resolve`.
+- A bankrupt company can be taken over: `/invest company reclaim <name>` shows the debt and `/invest company reclaim <name> confirm` pays it. The debt is the last price before the crash × total shares × `Stonks.Bankruptcy.Reclaim.DebtRate` (at least `MinimumDebt`) and goes to the treasury. The company keeps its ID, name and history and trades again at that price, which becomes its new starting price. All shares go to the new owner, and the old shareholders' positions are removed. Trying to `create` a company with a bankrupt company's name now says so and shows the debt.
+
 ## [2.12.0-rc.3] - 2026-11-19
 
 - Fixed: a backed `/shop` sale of items from more than one shop (for example `/sellgui` with building blocks and farm drops) was left pending and paused the server shop. ExcellentShop pays one transaction per shop of the sold items, and only the first TNE receipt was compared with the whole sale. The player's successful receipts in the trade are now added up and must match it exactly; failed receipts moved nothing and are left out.

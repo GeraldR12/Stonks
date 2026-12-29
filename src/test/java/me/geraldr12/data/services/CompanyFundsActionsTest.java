@@ -289,6 +289,147 @@ class CompanyFundsActionsTest {
         assertTrue(wallet.calls.isEmpty());
     }
 
+    // --- Withdrawals -------------------------------------------------------------------------------------------
+
+    /** Owner holds 50 shares, an investor holds 30, price 10: the company must keep 30 x 10 = 300. */
+    private void withdrawSetup(double ratio, double tax, long cooldownMinutes) {
+        CompanyFundsActions.resetWithdrawCooldowns();
+        when(company.getId()).thenReturn((int) companyId);
+        when(company.getCurrentSharePrice()).thenReturn(10.0);
+        when(config.getBoolean(eq("Stonks.CompanyFunds.Withdraw.Enabled"), anyBoolean())).thenReturn(true);
+        when(config.getDouble(eq("Stonks.CompanyFunds.Withdraw.ReserveRatio"), anyDouble())).thenReturn(ratio);
+        when(config.getDouble(eq("Stonks.CompanyFunds.Withdraw.Tax"), anyDouble())).thenReturn(tax);
+        when(config.getLong(eq("Stonks.CompanyFunds.Withdraw.CooldownMinutes"), anyLong())).thenReturn(cooldownMinutes);
+        shareholders(Map.of(owner, 50, investor, 30));
+    }
+
+    @Test
+    void ownerWithdrawsOnlyTheSurplusAboveWhatBacksOtherShareholders() {
+        withdrawSetup(1.0, 0.0, 0);
+        funds.credit(companyId, 500.0, "seed");
+        assertEquals(200.0, actions().withdrawable(companyId));
+
+        CompanyFundsActions.Result tooMuch = actions().withdraw(owner, companyId, 250);
+        assertEquals(CompanyFundsActions.Status.INSUFFICIENT_COMPANY_FUNDS, tooMuch.status());
+        assertEquals(200.0, tooMuch.amount());
+        assertEquals(500.0, funds.balance(companyId));
+
+        assertEquals(CompanyFundsActions.Status.SUCCESS, actions().withdraw(owner, companyId, 200).status());
+        assertEquals(200.0, wallet.balances.get(owner));
+        assertEquals(300.0, funds.balance(companyId), "what backs the investor's 30 shares stays");
+        assertEquals(0.0, actions().withdrawable(companyId));
+    }
+
+    @Test
+    void withdrawalTaxGoesToTheTreasury() {
+        withdrawSetup(1.0, 0.1, 0);
+        funds.credit(companyId, 500.0, "seed");
+        assertEquals(CompanyFundsActions.Status.SUCCESS, actions().withdraw(owner, companyId, 100).status());
+        assertEquals(90.0, wallet.balances.get(owner));
+        assertEquals(List.of(10.0), treasuryGateway.deposits);
+        assertEquals(400.0, funds.balance(companyId));
+    }
+
+    @Test
+    void onlyTheOwnerWithdraws() {
+        withdrawSetup(1.0, 0.0, 0);
+        funds.credit(companyId, 500.0, "seed");
+        assertEquals(CompanyFundsActions.Status.NOT_OWNER, actions().withdraw(investor, companyId, 10).status());
+        assertEquals(500.0, funds.balance(companyId));
+        assertTrue(wallet.calls.isEmpty());
+    }
+
+    @Test
+    void withdrawalCooldownBlocksASecondWithdrawal() {
+        withdrawSetup(1.0, 0.0, 60);
+        funds.credit(companyId, 500.0, "seed");
+        assertEquals(CompanyFundsActions.Status.SUCCESS, actions().withdraw(owner, companyId, 50).status());
+        CompanyFundsActions.Result again = actions().withdraw(owner, companyId, 50);
+        assertEquals(CompanyFundsActions.Status.COOLDOWN, again.status());
+        assertEquals(60.0, again.amount());
+        assertEquals(450.0, funds.balance(companyId));
+    }
+
+    @Test
+    void withdrawalCanBeTurnedOff() {
+        withdrawSetup(1.0, 0.0, 0);
+        when(config.getBoolean(eq("Stonks.CompanyFunds.Withdraw.Enabled"), anyBoolean())).thenReturn(false);
+        funds.credit(companyId, 500.0, "seed");
+        assertEquals(CompanyFundsActions.Status.WITHDRAW_DISABLED, actions().withdraw(owner, companyId, 10).status());
+        assertEquals(500.0, funds.balance(companyId));
+    }
+
+    @Test
+    void refusedWithdrawalReturnsTheGoldToTheCompany() {
+        withdrawSetup(1.0, 0.0, 0);
+        funds.credit(companyId, 500.0, "seed");
+        wallet.next = EconomyMutationOutcome.DEFINITE_REJECTED;
+        assertEquals(CompanyFundsActions.Status.REJECTED, actions().withdraw(owner, companyId, 100).status());
+        assertEquals(500.0, funds.balance(companyId));
+        assertFalse(funds.hasPending(companyId));
+    }
+
+    @Test
+    void ambiguousWithdrawalStaysPendingForReview() {
+        withdrawSetup(1.0, 0.0, 0);
+        funds.credit(companyId, 500.0, "seed");
+        wallet.next = EconomyMutationOutcome.AMBIGUOUS;
+        assertEquals(CompanyFundsActions.Status.NEEDS_REVIEW, actions().withdraw(owner, companyId, 100).status());
+        assertTrue(funds.hasPending(companyId));
+        assertEquals(500.0, funds.totalHeld(), "nothing is lost or duplicated while pending");
+    }
+
+    @Test
+    void bankruptCompanyCannotBeWithdrawnFrom() {
+        withdrawSetup(1.0, 0.0, 0);
+        when(company.isBankrupt()).thenReturn(true);
+        funds.credit(companyId, 500.0, "seed");
+        assertEquals(CompanyFundsActions.Status.NOT_OWNER, actions().withdraw(owner, companyId, 10).status());
+    }
+
+    // --- Bankruptcy payout to the owner ----------------------------------------------------------------------
+
+    @Test
+    void bankruptcyPaysTheRemainingFundsToTheOwner() {
+        funds.credit(companyId, 42.5, "seed");
+        assertEquals(42.0, actions().payOwnerOnClose(companyId, owner, "BANKRUPT"));
+        assertEquals(42.0, wallet.balances.get(owner));
+        assertEquals(0.5, treasury.owed(), "the sub-unit remainder is kept for the treasury");
+        assertEquals(0.0, funds.totalHeld());
+        assertFalse(funds.hasPending(companyId));
+    }
+
+    @Test
+    void refusedOwnerPayoutGoesToTheTreasury() {
+        funds.credit(companyId, 42.0, "seed");
+        wallet.next = EconomyMutationOutcome.DEFINITE_REJECTED;
+        assertEquals(0.0, actions().payOwnerOnClose(companyId, owner, "BANKRUPT"));
+        assertEquals(List.of(42.0), treasuryGateway.deposits);
+        assertEquals(0.0, funds.totalHeld());
+    }
+
+    @Test
+    void ambiguousOwnerPayoutStaysPendingForReview() {
+        funds.credit(companyId, 42.0, "seed");
+        wallet.next = EconomyMutationOutcome.AMBIGUOUS;
+        assertEquals(0.0, actions().payOwnerOnClose(companyId, owner, "BANKRUPT"));
+        assertTrue(funds.hasPending(companyId));
+        assertTrue(treasuryGateway.deposits.isEmpty());
+    }
+
+    @Test
+    void bankruptcyWithFundsToOwnerOffOrNoOwnerGoesToTheTreasury() {
+        when(config.getBoolean(eq("Stonks.StockCrash.FundsToOwner"), anyBoolean())).thenReturn(false);
+        funds.credit(companyId, 42.0, "seed");
+        assertEquals(42.0, CompanyFundsActions.closeOnBankruptcy(plugin, funds, companyId, owner.toString(), "BANKRUPT"));
+        assertEquals(List.of(42.0), treasuryGateway.deposits);
+
+        when(config.getBoolean(eq("Stonks.StockCrash.FundsToOwner"), anyBoolean())).thenReturn(true);
+        funds.credit(companyId + 1, 7.0, "seed2");
+        assertEquals(7.0, CompanyFundsActions.closeOnBankruptcy(plugin, funds, companyId + 1, null, "BANKRUPT"));
+        assertEquals(List.of(42.0, 7.0), treasuryGateway.deposits);
+    }
+
     static final class TreasuryGrantGateway implements TreasuryService.Gateway {
         double balance;
 

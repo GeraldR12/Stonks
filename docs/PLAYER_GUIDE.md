@@ -107,7 +107,10 @@ A company keeps the gold its shareholders paid. When you sell shares, the compan
 - `/invest company deposit <ID> <amount>` (owner only) adds your own gold to the company.
 - `/invest company dividend <ID> <amount>` (owner only) pays that amount out of the funds to every shareholder, per share. The owner receives their share like everyone else.
 - Linking a chest shop to your company sends a small part of each sale into the company's funds.
-- Owners cannot withdraw the funds for themselves. If you remove your company while holding every share, you receive its funds. If the company goes bankrupt, shareholders lose their shares and the funds go to the server.
+- `/invest company withdraw <ID> <amount>` (owner only) takes gold out of the funds. The company always keeps enough to buy back every share other players hold, so you can only take the surplus; run it without an amount to see how much that is. Part of each withdrawal goes to the server as tax, and there is a wait between withdrawals.
+- If you remove your company while holding every share, you receive its funds. If the company goes bankrupt, shareholders lose their shares and the remaining funds are paid to the owner.
+
+
 
 ## Ticker signs
 

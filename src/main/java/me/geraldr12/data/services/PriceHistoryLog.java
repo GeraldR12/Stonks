@@ -22,7 +22,7 @@ public class PriceHistoryLog {
 
     public static final String HEADER = "time_utc,company_id,company_name,risk,source,shares,old_price,new_price,variation";
 
-    public enum Source { UPDATE, CRASH, BUY, SELL }
+    public enum Source { UPDATE, CRASH, BUY, SELL, RECLAIM }
 
     private static final Logger LOG = Logger.getLogger("Stonks");
     /** Plain UTC time that Excel and Google Sheets read as a date. */

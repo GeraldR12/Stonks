@@ -151,9 +151,9 @@ public class InterestRateScheduler extends BukkitRunnable {
                         completedCompany, oldSharePrice, newSharePrice, newSharesQuote));
             }
             if (bankrupt) {
-                // Investors lose their shares; the company's cash goes to the treasury instead of vanishing.
-                me.geraldr12.data.services.CompanyFundsActions.closeToTreasury(plugin,
-                        plugin.getCompanyFundsService(), completedCompany.getId(), "BANKRUPT");
+                // Investors lose their shares; the company's remaining cash goes to its owner
+                // (Stonks.StockCrash.FundsToOwner), or to the treasury when there is no owner.
+                closeFunds(completedCompany);
                 if (plugin.getServer() != null && plugin.getServer().getPluginManager() != null) {
                     plugin.getServer().getPluginManager().callEvent(new CompanyBankruptEvent(completedCompany));
                 }
@@ -171,8 +171,7 @@ public class InterestRateScheduler extends BukkitRunnable {
 
     private void handleBankruptcy(CompanyDao company) {
         processBankruptCompany(company);
-        me.geraldr12.data.services.CompanyFundsActions.closeToTreasury(plugin,
-                plugin.getCompanyFundsService(), company.getId(), "BANKRUPT");
+        closeFunds(company);
 
         CompanyDao bankruptCompany = companiesService.getCompanyById(company.getId());
         if (bankruptCompany == null || !bankruptCompany.isBankrupt()
@@ -187,6 +186,22 @@ public class InterestRateScheduler extends BukkitRunnable {
                 .filter(player -> playersService.hasNotificationEnabled(player.getUniqueId(), NotificationType.COMPANY_BANKRUPT))
                 .forEach(player -> player.sendMessage(messages.getPluginPrefix() +
                         MessageFormat.format(messages.getCompanyStocksCrashed(), bankruptCompany.getName())));
+    }
+
+    private void closeFunds(CompanyDao company) {
+        double paid = me.geraldr12.data.services.CompanyFundsActions.closeOnBankruptcy(plugin,
+                plugin.getCompanyFundsService(), company.getId(), company.getOwnerUuid(), "BANKRUPT");
+        if (!(paid > 0) || plugin.getServer() == null || company.getOwnerUuid() == null) return;
+        try {
+            org.bukkit.entity.Player owner = plugin.getServer().getPlayer(java.util.UUID.fromString(company.getOwnerUuid()));
+            String text = messages.getMessageByKey("fundsBankruptcyPaidOwner");
+            if (owner != null && text != null) {
+                owner.sendMessage(messages.getPluginPrefix() + MessageFormat.format(text, company.getName(),
+                        me.geraldr12.utils.FormattingUtils.formatDouble(paid)));
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Not a player UUID: nobody to tell.
+        }
     }
 
     private void updateSigns(long companyId) {

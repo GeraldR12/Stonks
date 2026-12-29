@@ -14,8 +14,8 @@ import java.util.UUID;
 
 /**
  * {@code /invest company funds <id>}, {@code deposit <id> <amount>} and {@code dividend <id> <amount>}.
- * Owners can add gold and pay dividends; there is no personal withdrawal, so a company cannot be emptied
- * at its investors' expense.
+ * Owners can add gold, pay dividends and withdraw the surplus ({@code withdraw <id> [amount]}); a withdrawal
+ * never touches the gold that backs other shareholders, so a company cannot be emptied at their expense.
  */
 public class CompanyFundsCommand {
     private final Stonks plugin;
@@ -71,6 +71,37 @@ public class CompanyFundsCommand {
             case INSUFFICIENT_COMPANY_FUNDS -> MessageFormat.format(message("fundsInsufficient"),
                     FormattingUtils.formatDouble(result.amount()));
             case NO_SHAREHOLDERS, TOO_SMALL -> message("fundsDividendTooSmall");
+            default -> common(result);
+        });
+        return true;
+    }
+
+    public boolean withdraw(Player player, String[] args) {
+        Long companyId = companyId(player, args, "/invest company withdraw <ID> <amount>");
+        if (companyId == null) return true;
+        CompanyFundsActions actions = new CompanyFundsActions(plugin);
+        if (args.length < 2) {
+            // No amount: show how much can be taken out.
+            CompanyFundsService funds = plugin.getCompanyFundsService();
+            if (funds == null || !funds.enabled()) {
+                tell(player, message("fundsDisabled"));
+                return true;
+            }
+            tell(player, MessageFormat.format(message("fundsWithdrawable"),
+                    FormattingUtils.formatDouble(actions.withdrawable(companyId)), balance(companyId)));
+            return true;
+        }
+        Double amount = amount(player, args, "/invest company withdraw <ID> <amount>");
+        if (amount == null) return true;
+        CompanyFundsActions.Result result = actions.withdraw(player.getUniqueId(), companyId, amount);
+        tell(player, switch (result.status()) {
+            case SUCCESS -> MessageFormat.format(message("fundsWithdrawn"),
+                    FormattingUtils.formatDouble(result.amount()), balance(companyId));
+            case INSUFFICIENT_COMPANY_FUNDS -> MessageFormat.format(message("fundsWithdrawLimited"),
+                    FormattingUtils.formatDouble(result.amount()));
+            case COOLDOWN -> MessageFormat.format(message("fundsWithdrawCooldown"), (long) result.amount());
+            case WITHDRAW_DISABLED -> message("fundsWithdrawDisabled");
+            case TOO_SMALL -> message("fundsInvalidAmount");
             default -> common(result);
         });
         return true;

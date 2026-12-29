@@ -46,6 +46,7 @@ Stonks:
     Enabled: true              # Enable or disable stock crashes.
     Aggressiveness: 0.7        # Value between 0 and 1. A higher value means more frequent crashes.
     RemoveBankrupt: false      # Legacy key. Bankrupt companies are archived for review.
+    FundsToOwner: true         # On a crash, the company funds are paid to its owner. false (or no owner): they go to the treasury.
   # MarketSensitivity is no longer used; impact now depends on net shares traded.
   MarketImpactPerShare: 0.00003 # Exponential impact per share, between 0 and 0.01 (1000 shares ~ +3%).
   Taxes:
@@ -64,6 +65,11 @@ Stonks:
   CompanyFunds:
     Enabled: true              # Each company keeps the gold paid for its shares. Sales and payouts come out of it; Stonks never creates gold.
     ShopRevenueShare: 0.05     # Fraction of each linked QuickShop sale charged to the shop owner into the company's funds (0 disables).
+    Withdraw:
+      Enabled: true            # Owners can take money out with /invest company withdraw <ID> <amount>.
+      ReserveRatio: 1.0        # The company always keeps (shares held by other players x current price x this) to pay them back.
+      Tax: 0.05                # Fraction of each withdrawal that goes to Treasury.Account, 0 <= rate < 1.
+      CooldownMinutes: 60      # Minutes between withdrawals from the same company (0 disables). Resets on restart.
   History:
     Enabled: true              # Appends every price change to plugins/Stonks/history/<companyId>.csv (no player names).
   Limits:
@@ -71,3 +77,8 @@ Stonks:
     MaxSharePrice: 50          # Highest share price allowed when a player creates a company (-1 disables).
     MinBalance: 0.1            # Minimum balance a player must have after buying stocks as % of total investment value (defaults to 10 %)
     MaxSharesPerPlayer: 1000   # Maximum shares a player can own in companies they do not own; own companies do not count (-1 disables)
+  Bankruptcy:
+    Reclaim:
+      Enabled: true            # Anyone can take over a bankrupt company with /invest company reclaim <name>.
+      DebtRate: 1.0            # Debt = last price before the crash x total shares x this. It goes to Treasury.Account.
+      MinimumDebt: 0           # The debt is never lower than this.
